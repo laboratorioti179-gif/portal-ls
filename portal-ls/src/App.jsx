@@ -255,9 +255,14 @@ export default function App() {
       return result;
     }));
 
-    const settingsRes = await fetchSupabase('/rest/v1/ls_financial_settings?id=eq.default&select=*');
-    if (!settingsRes.error) setFinancialSettings(settingsRes.data?.[0] || null);
-    else console.error('Erro ao carregar configurações financeiras:', settingsRes.error);
+    const settingsRes = role === 'admin'
+      ? await fetchSupabase('/rest/v1/rpc/ls_admin_read_financial_settings', { method:'POST', body:JSON.stringify({}) })
+      : await fetchSupabase('/rest/v1/ls_financial_settings?id=eq.default&select=*');
+    if (!settingsRes.error) setFinancialSettings(role === 'admin' ? (settingsRes.data || null) : (settingsRes.data?.[0] || null));
+    else {
+      setFinancialSettings(null);
+      console.error('Erro ao carregar configurações financeiras:', settingsRes.error);
+    }
 
     // Lançamentos internos: disponíveis exclusivamente aos administradores.
     let cashResult = { error: null };
@@ -3275,44 +3280,95 @@ function AdminCashOutflows() {
 }
 
 function AdminFinancialSettings(){
-  const {financialSettings,setFinancialSettings,fetchSupabase}=useContext(AppContext);
-  const [form,setForm]=useState({pix_key:'',pix_name:'',pix_bank:'',reminder_enabled:true});
-  const [loading,setLoading]=useState(false);
-  const [message,setMessage]=useState('');
+  const {setFinancialSettings,fetchSupabase}=useContext(AppContext);
+  const [saved,setSaved]=useState(null);
+  const [form,setForm]=useState({pix_key:'',pix_name:'',pix_bank:'',reminder_enabled:false});
+  const [loading,setLoading]=useState(true);
+  const [saving,setSaving]=useState(false);
+  const [loadError,setLoadError]=useState('');
+  const [notice,setNotice]=useState(null);
+  const requestRef=useRef(0);
 
-  useEffect(()=>{
-    if(financialSettings)setForm({
-      pix_key:financialSettings.pix_key||'',
-      pix_name:financialSettings.pix_name||'',
-      pix_bank:financialSettings.pix_bank||'',
-      reminder_enabled:financialSettings.reminder_enabled!==false,
-    });
-  },[financialSettings]);
+  const applySaved=row=>{
+    if(!row || row.id!=='default') throw new Error('O Supabase não retornou o registro de configurações financeiras.');
+    setSaved(row);
+    setFinancialSettings(row);
+    setForm({pix_key:String(row.pix_key??''),pix_name:String(row.pix_name??''),pix_bank:String(row.pix_bank??''),reminder_enabled:row.reminder_enabled===true});
+  };
 
+  const load=async()=>{
+    const request=++requestRef.current;
+    setLoading(true);setLoadError('');setNotice(null);
+    try{
+      const r=await fetchSupabase('/rest/v1/rpc/ls_admin_read_financial_settings',{method:'POST',body:JSON.stringify({})});
+      if(request!==requestRef.current)return;
+      if(r.error)throw new Error(r.error.message||'Falha na consulta ao Supabase.');
+      applySaved(r.data);
+    }catch(err){
+      if(request!==requestRef.current)return;
+      setSaved(null);
+      setLoadError(err.message||'Não foi possível consultar as configurações.');
+    }finally{
+      if(request===requestRef.current)setLoading(false);
+    }
+  };
+
+  useEffect(()=>{load();return()=>{requestRef.current++;};},[]);
+
+  const setField=(key,value)=>{
+    setForm(prev=>({...prev,[key]:value}));setNotice(null);
+  };
+  const dirty=!!saved && (form.pix_key!==String(saved.pix_key??'') || form.pix_name!==String(saved.pix_name??'') || form.pix_bank!==String(saved.pix_bank??'') || form.reminder_enabled!==(saved.reminder_enabled===true));
   const save=async e=>{
-    e.preventDefault();setLoading(true);setMessage('');
-    const payload={...form,updated_at:new Date().toISOString()};
-    const r=await fetchSupabase('/rest/v1/ls_financial_settings?id=eq.default',{method:'PATCH',body:JSON.stringify(payload)});
-    if(r.error){setLoading(false);return setMessage(r.error.message||'Erro ao salvar.');}
-    setFinancialSettings(prev=>({...((prev)||{id:'default'}),...payload}));
-    setMessage('Configurações financeiras salvas.');setLoading(false);
+    e.preventDefault();
+    if(loading||saving||!saved||loadError)return;
+    const key=form.pix_key.trim(), name=form.pix_name.trim(), bank=form.pix_bank.trim();
+    if(!key||!name){setNotice({type:'error',text:'Informe a chave PIX e o nome do favorecido.'});return;}
+    if((key!==String(saved.pix_key??'') || name!==String(saved.pix_name??'') || bank!==String(saved.pix_bank??'')) && !window.confirm('Confirme que os novos dados PIX pertencem à LS Tecnologia. Eles serão usados no portal e nas próximas cobranças do WhatsApp. Deseja salvar?'))return;
+    setSaving(true);setNotice(null);
+    try{
+      const r=await fetchSupabase('/rest/v1/rpc/ls_admin_save_financial_settings',{method:'POST',body:JSON.stringify({p_pix_key:key,p_pix_name:name,p_pix_bank:bank,p_reminder_enabled:form.reminder_enabled,p_expected:saved})});
+      if(r.error)throw new Error(r.error.message||'Erro ao salvar as configurações.');
+      if(!r.data||r.data.id!=='default'||r.data.pix_key!==key||r.data.pix_name!==name||String(r.data.pix_bank??'')!==bank||r.data.reminder_enabled!==form.reminder_enabled)throw new Error('Não foi possível confirmar os dados gravados. Atualize a consulta antes de tentar novamente.');
+      applySaved(r.data);
+      setNotice({type:'success',text:'Configurações financeiras salvas e confirmadas no Supabase.'});
+    }catch(err){setNotice({type:'error',text:err.message||'Não foi possível salvar.'});}
+    finally{setSaving(false);}
+  };
+  const copyPix=async()=>{
+    try{await navigator.clipboard.writeText(String(saved.pix_key));setNotice({type:'success',text:'Chave PIX cadastrada copiada.'});}
+    catch{setNotice({type:'error',text:'Não foi possível copiar automaticamente. Selecione a chave exibida para copiar.'});}
   };
 
   return <div className="max-w-3xl space-y-6">
-    <div><h2 className="page-title">Configurações financeiras</h2><p className="page-subtitle">Dados PIX usados no portal e nas mensagens automáticas do n8n.</p></div>
-    <form onSubmit={save} className="card p-6 sm:p-8 space-y-5">
-      {message&&<Notice type={message.includes('salvas')?'success':'error'}>{message}</Notice>}
-      <Field label="Chave PIX"><input className="input" placeholder="CPF, CNPJ, e-mail, telefone ou chave aleatória" value={form.pix_key} onChange={e=>setForm({...form,pix_key:e.target.value})} required/></Field>
-      <div className="grid sm:grid-cols-2 gap-4">
-        <Field label="Nome do favorecido"><input className="input" placeholder="Ex: LS Tecnologia" value={form.pix_name} onChange={e=>setForm({...form,pix_name:e.target.value})} required/></Field>
-        <Field label="Banco"><input className="input" placeholder="Ex: Nubank" value={form.pix_bank} onChange={e=>setForm({...form,pix_bank:e.target.value})}/></Field>
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div><h2 className="page-title">Configurações financeiras</h2><p className="page-subtitle">Dados PIX usados no portal e nas mensagens automáticas do n8n.</p></div>
+      <button type="button" className="btn-secondary flex items-center gap-2" disabled={loading||saving} onClick={()=>{if(!dirty||window.confirm('Descartar as alterações não salvas e atualizar os dados?'))load();}}><RefreshCw size={15} className={loading?'animate-spin':''}/> Atualizar dados</button>
+    </div>
+    {loading?<div className="card p-6 text-sm text-slate-500 flex items-center gap-2"><RefreshCw size={16} className="animate-spin"/> Consultando o Supabase...</div>:loadError?<Notice type="error">Não foi possível carregar os dados PIX: {loadError} Nenhuma alteração foi efetuada. Confira a instalação do SQL complementar e clique em Atualizar dados.</Notice>:saved&&<>
+      <div className="card p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-base font-medium">Dados cadastrados no Supabase</h3><span className={`status ${saved.pix_key?'status-ok':'status-warn'}`}>{saved.pix_key?'PIX cadastrado':'PIX não cadastrado'}</span></div>
+        <div><div className="text-xs text-slate-500 mb-1">Chave PIX atual</div><div className="flex flex-wrap items-center gap-3"><span className="text-base break-all select-all">{saved.pix_key||'Nenhuma chave cadastrada'}</span>{saved.pix_key&&<button type="button" className="mini-btn" onClick={copyPix} disabled={saving}>Copiar chave PIX</button>}</div></div>
+        <div className="grid sm:grid-cols-2 gap-3"><div><p className="text-xs text-slate-500">Favorecido</p><p className="break-words">{saved.pix_name||'Não informado'}</p></div><div><p className="text-xs text-slate-500">Banco</p><p className="break-words">{saved.pix_bank||'Não informado'}</p></div></div>
+        <p className="text-xs text-slate-500">Lembretes: {saved.reminder_enabled===true?'ativos':'desativados'}{saved.updated_at&&!Number.isNaN(new Date(saved.updated_at).getTime())?` • Última atualização: ${new Date(saved.updated_at).toLocaleString('pt-BR')}`:''}</p>
       </div>
-      <label className="flex items-center gap-3 p-4 rounded-2xl bg-slate-50 border border-slate-100 cursor-pointer">
-        <input type="checkbox" checked={form.reminder_enabled} onChange={e=>setForm({...form,reminder_enabled:e.target.checked})}/>
-        <div><div className="text-sm text-slate-800">Lembretes automáticos ativos</div><div className="text-xs text-slate-500 mt-1">O n8n poderá usar esta configuração para decidir se deve enviar cobranças.</div></div>
-      </label>
-      <button className="btn-primary" disabled={loading}>{loading?'Salvando...':'Salvar configurações'}</button>
-    </form>
+      <form onSubmit={save} className="card p-6 sm:p-8 space-y-5">
+        <div><h3 className="text-base font-medium">Alterar dados PIX</h3><p className="text-xs text-slate-500 mt-1">Confira a titularidade no banco antes de salvar. As mudanças valem para as próximas cobranças.</p></div>
+        {notice&&<Notice type={notice.type}>{notice.text}</Notice>}
+        <fieldset disabled={saving} className="space-y-5 min-w-0">
+          <Field label="Chave PIX"><input className="input" placeholder="CPF, CNPJ, e-mail, telefone ou chave aleatória" value={form.pix_key} onChange={e=>setField('pix_key',e.target.value)} required/></Field>
+          <div className="grid sm:grid-cols-2 gap-4">
+            <Field label="Nome do favorecido"><input className="input" placeholder="Ex: LS Tecnologia" value={form.pix_name} onChange={e=>setField('pix_name',e.target.value)} required/></Field>
+            <Field label="Banco"><input className="input" placeholder="Ex: Nubank" value={form.pix_bank} onChange={e=>setField('pix_bank',e.target.value)}/></Field>
+          </div>
+          <label className="flex items-center gap-3 p-4 rounded-2xl bg-slate-50 border border-slate-100 cursor-pointer">
+            <input type="checkbox" checked={form.reminder_enabled} onChange={e=>setField('reminder_enabled',e.target.checked)}/>
+            <div><div className="text-sm text-slate-800">Lembretes automáticos ativos</div><div className="text-xs text-slate-500 mt-1">O n8n utiliza esta configuração para decidir se deve enviar cobranças.</div></div>
+          </label>
+          <button className="btn-primary" disabled={!dirty||saving}>{saving?'Salvando...':'Salvar configurações'}</button>
+        </fieldset>
+      </form>
+    </>}
   </div>;
 }
 
