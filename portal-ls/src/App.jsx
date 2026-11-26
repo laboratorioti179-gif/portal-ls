@@ -1991,7 +1991,7 @@ function AdminFinancial() {
     setCompanies,
     fetchSupabase,
     generateId,
-    financialSettings,
+    financialSettings, refreshData,
     projects, oneTimeSales, cashOutflows, cashOutflowsError
   } = useContext(AppContext);
 
@@ -2009,6 +2009,7 @@ function AdminFinancial() {
   });
 
   const [loading, setLoading] = useState(false);
+  const [refreshingNotifications, setRefreshingNotifications] = useState(false);
   const [filter, setFilter] = useState('all');
   const [editingCompanyId, setEditingCompanyId] = useState(null);
   const [expandedCompanyId, setExpandedCompanyId] = useState(null);
@@ -2195,24 +2196,6 @@ function AdminFinancial() {
     });
 
     if (r.error) return alert('Erro ao reabrir cobrança.');
-
-    setFinancials(current =>
-      current.map(f => (f.id === id ? { ...f, ...updates } : f))
-    );
-  };
-
-  const resetReminder = async id => {
-    const updates = {
-      reminderSent: false,
-      reminderSentAt: null
-    };
-
-    const r = await fetchSupabase(`/rest/v1/financials?id=eq.${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify(updates)
-    });
-
-    if (r.error) return alert('Erro ao liberar lembrete.');
 
     setFinancials(current =>
       current.map(f => (f.id === id ? { ...f, ...updates } : f))
@@ -2542,6 +2525,12 @@ function AdminFinancial() {
           </p>
         </div>
 
+        <button type="button" className="mini-btn flex items-center gap-2" disabled={refreshingNotifications || loading} onClick={async () => {
+          setRefreshingNotifications(true);
+          try { if (!(await refreshData('admin'))) alert('Alguns dados não puderam ser atualizados.'); }
+          catch (_) { alert('Não foi possível atualizar os dados.'); }
+          finally { setRefreshingNotifications(false); }
+        }}><RefreshCw size={14} className={refreshingNotifications ? 'animate-spin' : ''}/> Atualizar dados</button>
         <div className="text-[10px] text-slate-500 bg-white border border-slate-200 rounded-lg px-3 py-2">
           PIX:{' '}
           <span className="text-slate-900">
@@ -2956,15 +2945,6 @@ function AdminFinancial() {
                       className="mini-btn mini-btn-primary"
                     >
                       Marcar próxima como paga
-                    </button>
-                  )}
-
-                  {next?.reminderSent && (
-                    <button
-                      onClick={() => resetReminder(next.id)}
-                      className="mini-btn"
-                    >
-                      Liberar lembrete
                     </button>
                   )}
 
@@ -3396,7 +3376,7 @@ function ClientFinancial(){
       </div>
     }):<Empty title="Nenhuma cobrança" text="Você não possui cobranças registradas no momento."/>}</div>
 
-    <div className="text-xs text-slate-500 px-1">No dia do vencimento, a LS poderá enviar um lembrete automático pelo WhatsApp com o valor e a chave PIX.</div>
+    <div className="text-xs text-slate-500 px-1">No dia do vencimento, a LS poderá enviar um único lembrete automático pelo WhatsApp com o valor e a chave PIX. Após a confirmação do pagamento, poderá enviar uma mensagem de agradecimento.</div>
   </div>;
 }
 
