@@ -2019,15 +2019,42 @@ function AdminFinancial() {
   const [editingCompanyId, setEditingCompanyId] = useState(null);
   const [expandedCompanyId, setExpandedCompanyId] = useState(null);
   const [groupEdit, setGroupEdit] = useState({});
+  const [waReceipts,setWaReceipts] = useState([]);
+  const [waError,setWaError] = useState('');
+  const [waLoading,setWaLoading] = useState(false);
+  const [waLink,setWaLink] = useState({});
+  const [waBusy,setWaBusy] = useState('');
+  const loadWaReceipts = async () => {
+    setWaLoading(true); setWaError('');
+    try {
+      const r=await fetchSupabase('/rest/v1/rpc/ls_admin_list_whatsapp_receipts',{method:'POST',body:'{}'});
+      if(r.error || !Array.isArray(r.data)) throw new Error(r.error?.message || 'Retorno inválido de comprovantes.');
+      setWaReceipts(r.data);
+    } catch(e) {setWaError(e.message || 'Falha ao buscar comprovantes.');}
+    finally {setWaLoading(false);}
+  };
+  useEffect(()=>{loadWaReceipts();},[]);
+  const waPhone = value => {const d=String(value||'').replace(/\D/g,'');return d.length===10||d.length===11?'55'+d:d;};
+  const linkWaReceipt = async (r,id) => {
+    if(!id || !confirm('Vincular este arquivo à parcela selecionada e colocar em análise? O pagamento não será aprovado.')) return;
+    setWaBusy(r.message_id);setWaError('');
+    try {
+      const res=await fetchSupabase('/rest/v1/rpc/ls_admin_link_whatsapp_receipt',{method:'POST',body:JSON.stringify({p_owner:r.instance_owner,p_message_id:r.message_id,p_financial_id:id})});
+      if(res.error||res.data?.linked!==true) throw new Error(res.error?.message||'Vínculo não confirmado.');
+      await refreshData('admin'); await loadWaReceipts();
+    }catch(e){setWaError(e.message||'Falha ao vincular.');}finally{setWaBusy('');}
+  };
 
   const abrirComprovante = async (receiptUrl) => {
     try {
       if (!receiptUrl) return;
 
-      const filePath = receiptUrl.replace(/^receipts\//, '');
+      const isWa = receiptUrl.startsWith('ls-whatsapp-receipts/');
+      const bucket = isWa ? 'ls-whatsapp-receipts' : 'receipts';
+      const filePath = receiptUrl.replace(/^(ls-whatsapp-receipts|receipts)\//, '');
 
       const { data, error } = await supabase.storage
-        .from('receipts')
+        .from(bucket)
         .createSignedUrl(filePath, 60 * 10);
 
       if (error) throw error;
@@ -2185,10 +2212,10 @@ function AdminFinancial() {
       body: JSON.stringify(updates)
     });
 
-    if (r.error) return alert('Erro ao confirmar pagamento.');
+    if (r.error || !Array.isArray(r.data) || r.data.length !== 1 || r.data[0].status !== 'paid') return alert(r.error?.message || 'Pagamento não confirmado no banco. Atualize os dados.');
 
     setFinancials(current =>
-      current.map(f => (f.id === id ? { ...f, ...updates } : f))
+      current.map(f => (f.id === id ? { ...f, ...r.data[0] } : f))
     );
   };
 
@@ -2532,7 +2559,7 @@ function AdminFinancial() {
 
         <button type="button" className="mini-btn flex items-center gap-2" disabled={refreshingNotifications || loading} onClick={async () => {
           setRefreshingNotifications(true);
-          try { if (!(await refreshData('admin'))) alert('Alguns dados não puderam ser atualizados.'); }
+          try { await loadWaReceipts(); if (!(await refreshData('admin'))) alert('Alguns dados não puderam ser atualizados.'); }
           catch (_) { alert('Não foi possível atualizar os dados.'); }
           finally { setRefreshingNotifications(false); }
         }}><RefreshCw size={14} className={refreshingNotifications ? 'animate-spin' : ''}/> Atualizar dados</button>
@@ -2543,6 +2570,27 @@ function AdminFinancial() {
           </span>
         </div>
       </div>
+
+      <section className="card p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div><h3 className="text-sm font-medium text-slate-900">Comprovantes recebidos pelo WhatsApp</h3><p className="text-xs text-slate-500">Arquivos em análise ou aguardando identificação. Nenhum arquivo aprova um pagamento automaticamente.</p></div>
+          <button type="button" className="mini-btn flex items-center gap-2" disabled={waLoading} onClick={async()=>{await loadWaReceipts();await refreshData('admin');}}><RefreshCw size={14}/> {waLoading?'Atualizando...':'Atualizar comprovantes'}</button>
+        </div>
+        {waError && <Notice type="error">{waError}</Notice>}
+        {!waLoading && !waError && !waReceipts.length && <p className="text-sm text-slate-500">Nenhum comprovante recebido pelo WhatsApp.</p>}
+        {waReceipts.map(r=>{
+          const key=r.instance_owner+':'+r.message_id;
+          const linked=financials.find(f=>String(f.id)===r.receipt_financial_id);
+          const choices=financials.filter(f=>waPhone(f.customerPhone)===r.phone && ['pending','in_review'].includes(f.status) && !String(f.receiptUrl||'').trim());
+          return <div key={key} className="border border-slate-200 rounded-xl p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2"><div><div className="text-sm text-slate-900">{r.phone} · {r.receipt_mime==='application/pdf'?'PDF':r.receipt_mime?'Imagem':'Arquivo'}</div><div className="text-xs text-slate-500">{new Date(r.received_at).toLocaleString('pt-BR')}</div></div><span className="text-xs text-slate-600">{r.receipt_financial_id?'Vinculado':r.receipt_path?'Aguardando vinculação':r.state==='review'?'Falha / revisar':'Processando / conferir'}</span></div>
+            {r.receipt_path && <button type="button" className="mini-btn" onClick={()=>abrirComprovante('ls-whatsapp-receipts/'+r.receipt_path)}>Ver comprovante</button>}
+            {r.error_detail && <p className="text-xs text-red-600">{r.error_detail}</p>}
+            {r.receipt_financial_id && <div className="flex flex-wrap gap-2 items-center"><span className="text-xs">{linked?`${linked.description} • ${money(linked.amount)} • ${dateBR(linked.dueDate)}`:r.receipt_financial_id}</span>{linked?.status==='in_review' && <button type="button" className="mini-btn" onClick={()=>{setFilter('all');setExpandedCompanyId(linked.companyId);}}>Localizar parcela para aprovação</button>}</div>}
+            {r.receipt_path && !r.receipt_financial_id && <div className="flex flex-wrap gap-2"><select className="input compact-input sm:max-w-md" value={waLink[key]||''} onChange={e=>setWaLink(old=>({...old,[key]:e.target.value}))}><option value="">Selecionar parcela do mesmo telefone</option>{choices.map(f=><option key={f.id} value={f.id}>{companies.find(c=>c.id===f.companyId)?.name||'Cliente'} – {f.description} – {money(f.amount)} – {dateBR(f.dueDate)}</option>)}</select><button type="button" className="mini-btn mini-btn-primary" disabled={!waLink[key]||!!waBusy} onClick={()=>linkWaReceipt(r,waLink[key])}>Vincular e colocar em análise</button></div>}
+          </div>;
+        })}
+      </section>
 
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-2">
         <Metric icon={WalletCards} label="A receber" value={money(pendingTotal)} />
@@ -3072,7 +3120,7 @@ function AdminFinancial() {
                                 </button>
                               </div>
 
-                              {/\.(png|jpe?g|webp|gif)(\?|$)/i.test(item.receiptUrl) && (
+                              {!item.receiptUrl.startsWith('ls-whatsapp-receipts/') && /\.(png|jpe?g|webp|gif)(\?|$)/i.test(item.receiptUrl) && (
                                 <a
                                   href={item.receiptUrl}
                                   target="_blank"
