@@ -2045,6 +2045,16 @@ function AdminFinancial() {
     }catch(e){setWaError(e.message||'Falha ao vincular.');}finally{setWaBusy('');}
   };
 
+  const discardWaReceipt = async r => {
+    if(!confirm('Descartar este comprovante? Se a parcela estiver em análise, ela voltará a ficar pendente.')) return;
+    setWaBusy(r.message_id);setWaError('');
+    try {
+      const res=await fetchSupabase('/rest/v1/rpc/ls_admin_discard_whatsapp_receipt',{method:'POST',body:JSON.stringify({p_owner:r.instance_owner,p_message_id:r.message_id})});
+      if(res.error||res.data?.discarded!==true) throw new Error(res.error?.message||'Descarte não confirmado.');
+      await refreshData('admin'); await loadWaReceipts();
+    }catch(e){setWaError(e.message||'Falha ao descartar.');}finally{setWaBusy('');}
+  };
+
   const abrirComprovante = async (receiptUrl) => {
     try {
       if (!receiptUrl) return;
@@ -2585,6 +2595,7 @@ function AdminFinancial() {
           return <div key={key} className="border border-slate-200 rounded-xl p-3 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2"><div><div className="text-sm text-slate-900">{r.phone} · {r.receipt_mime==='application/pdf'?'PDF':r.receipt_mime?'Imagem':'Arquivo'}</div><div className="text-xs text-slate-500">{new Date(r.received_at).toLocaleString('pt-BR')}</div></div><span className="text-xs text-slate-600">{r.receipt_financial_id?'Vinculado':r.receipt_path?'Aguardando vinculação':r.state==='review'?'Falha / revisar':'Processando / conferir'}</span></div>
             {r.receipt_path && <button type="button" className="mini-btn" onClick={()=>abrirComprovante('ls-whatsapp-receipts/'+r.receipt_path)}>Ver comprovante</button>}
+            {(r.receipt_path || r.state==='review') && (!r.receipt_financial_id || linked?.status==='in_review') && <button type="button" className="mini-btn" disabled={!!waBusy} onClick={()=>discardWaReceipt(r)}>Descartar comprovante</button>}
             {r.error_detail && <p className="text-xs text-red-600">{r.error_detail}</p>}
             {r.receipt_financial_id && <div className="flex flex-wrap gap-2 items-center"><span className="text-xs">{linked?`${linked.description} • ${money(linked.amount)} • ${dateBR(linked.dueDate)}`:r.receipt_financial_id}</span>{linked?.status==='in_review' && <button type="button" className="mini-btn" onClick={()=>{setFilter('all');setExpandedCompanyId(linked.companyId);}}>Localizar parcela para aprovação</button>}</div>}
             {r.receipt_path && !r.receipt_financial_id && <div className="flex flex-wrap gap-2"><select className="input compact-input sm:max-w-md" value={waLink[key]||''} onChange={e=>setWaLink(old=>({...old,[key]:e.target.value}))}><option value="">Selecionar parcela do mesmo telefone</option>{choices.map(f=><option key={f.id} value={f.id}>{companies.find(c=>c.id===f.companyId)?.name||'Cliente'} – {f.description} – {money(f.amount)} – {dateBR(f.dueDate)}</option>)}</select><button type="button" className="mini-btn mini-btn-primary" disabled={!waLink[key]||!!waBusy} onClick={()=>linkWaReceipt(r,waLink[key])}>Vincular e colocar em análise</button></div>}
