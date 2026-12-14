@@ -2016,6 +2016,7 @@ function AdminFinancial() {
   const [loading, setLoading] = useState(false);
   const [refreshingNotifications, setRefreshingNotifications] = useState(false);
   const [filter, setFilter] = useState('all');
+  const [installmentFilters, setInstallmentFilters] = useState({});
   const [editingCompanyId, setEditingCompanyId] = useState(null);
   const [expandedCompanyId, setExpandedCompanyId] = useState(null);
   const [groupEdit, setGroupEdit] = useState({});
@@ -2042,6 +2043,12 @@ function AdminFinancial() {
       const res=await fetchSupabase('/rest/v1/rpc/ls_admin_link_whatsapp_receipt',{method:'POST',body:JSON.stringify({p_owner:r.instance_owner,p_message_id:r.message_id,p_financial_id:id})});
       if(res.error||res.data?.linked!==true) throw new Error(res.error?.message||'Vínculo não confirmado.');
       await refreshData('admin'); await loadWaReceipts();
+      const target = financials.find(f=>String(f.id)===String(id));
+      if(target){
+        setFilter('all');
+        setExpandedCompanyId(target.companyId);
+        setInstallmentFilters(old=>({...old,[target.companyId]:'in_review'}));
+      }
     }catch(e){setWaError(e.message||'Falha ao vincular.');}finally{setWaBusy('');}
   };
 
@@ -2266,6 +2273,12 @@ function AdminFinancial() {
     f.dueDate &&
     new Date(`${f.dueDate}T23:59:59`) < new Date();
 
+  const installmentMatches = (item, selected) => {
+    if (selected === 'overdue') return isOverdue(item);
+    if (selected === 'all') return true;
+    return item.status === selected;
+  };
+  const unlinkedWaReceipts = waReceipts.filter(r=>!r.receipt_financial_id);
   const groups = companies
     .map(company => {
       const items = financials
@@ -2322,7 +2335,8 @@ function AdminFinancial() {
     })
     .filter(Boolean)
     .filter(group => {
-      if (filter === 'pending') return group.pendingItems.length > 0;
+      if (filter === 'pending') return group.items.some(f=>f.status==='pending');
+      if (filter === 'in_review') return group.items.some(f=>f.status==='in_review');
       if (filter === 'overdue') return group.overdueItems.length > 0;
       if (filter === 'paid') return group.paidItems.length === group.items.length;
       return true;
@@ -2554,7 +2568,13 @@ function AdminFinancial() {
 
   const markNextPaid = group => {
     const next = group.pendingItems[0];
-    if (next) markPaid(next.id);
+    if (!next) return;
+    if (next.status === 'in_review') {
+      setExpandedCompanyId(group.company.id);
+      setInstallmentFilters(old=>({...old,[group.company.id]:'in_review'}));
+      return;
+    }
+    markPaid(next.id);
   };
 
   return (
@@ -2583,21 +2603,19 @@ function AdminFinancial() {
 
       <section className="card p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div><h3 className="text-sm font-medium text-slate-900">Comprovantes recebidos pelo WhatsApp</h3><p className="text-xs text-slate-500">Arquivos em análise ou aguardando identificação. Nenhum arquivo aprova um pagamento automaticamente.</p></div>
+          <div><h3 className="text-sm font-medium text-slate-900">Comprovantes aguardando identificação</h3><p className="text-xs text-slate-500">Vincule os arquivos sem parcela identificada. A conferência e a aprovação são feitas no financeiro da própria empresa.</p></div>
           <button type="button" className="mini-btn flex items-center gap-2" disabled={waLoading} onClick={async()=>{await loadWaReceipts();await refreshData('admin');}}><RefreshCw size={14}/> {waLoading?'Atualizando...':'Atualizar comprovantes'}</button>
         </div>
         {waError && <Notice type="error">{waError}</Notice>}
-        {!waLoading && !waError && !waReceipts.length && <p className="text-sm text-slate-500">Nenhum comprovante recebido pelo WhatsApp.</p>}
-        {waReceipts.map(r=>{
+        {!waLoading && !waError && !unlinkedWaReceipts.length && <p className="text-sm text-slate-500">Nenhum comprovante aguardando identificação.</p>}
+        {unlinkedWaReceipts.map(r=>{
           const key=r.instance_owner+':'+r.message_id;
-          const linked=financials.find(f=>String(f.id)===r.receipt_financial_id);
           const choices=financials.filter(f=>waPhone(f.customerPhone)===r.phone && ['pending','in_review'].includes(f.status) && !String(f.receiptUrl||'').trim());
           return <div key={key} className="border border-slate-200 rounded-xl p-3 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2"><div><div className="text-sm text-slate-900">{r.phone} · {r.receipt_mime==='application/pdf'?'PDF':r.receipt_mime?'Imagem':'Arquivo'}</div><div className="text-xs text-slate-500">{new Date(r.received_at).toLocaleString('pt-BR')}</div></div><span className="text-xs text-slate-600">{r.receipt_financial_id?'Vinculado':r.receipt_path?'Aguardando vinculação':r.state==='review'?'Falha / revisar':'Processando / conferir'}</span></div>
             {r.receipt_path && <button type="button" className="mini-btn" onClick={()=>abrirComprovante('ls-whatsapp-receipts/'+r.receipt_path)}>Ver comprovante</button>}
-            {(r.receipt_path || r.state==='review') && (!r.receipt_financial_id || linked?.status==='in_review') && <button type="button" className="mini-btn" disabled={!!waBusy} onClick={()=>discardWaReceipt(r)}>Descartar comprovante</button>}
+            {(r.receipt_path || r.state==='review') && <button type="button" className="mini-btn" disabled={!!waBusy} onClick={()=>discardWaReceipt(r)}>Descartar comprovante</button>}
             {r.error_detail && <p className="text-xs text-red-600">{r.error_detail}</p>}
-            {r.receipt_financial_id && <div className="flex flex-wrap gap-2 items-center"><span className="text-xs">{linked?`${linked.description} • ${money(linked.amount)} • ${dateBR(linked.dueDate)}`:r.receipt_financial_id}</span>{linked?.status==='in_review' && <button type="button" className="mini-btn" onClick={()=>{setFilter('all');setExpandedCompanyId(linked.companyId);}}>Localizar parcela para aprovação</button>}</div>}
             {r.receipt_path && !r.receipt_financial_id && <div className="flex flex-wrap gap-2"><select className="input compact-input sm:max-w-md" value={waLink[key]||''} onChange={e=>setWaLink(old=>({...old,[key]:e.target.value}))}><option value="">Selecionar parcela do mesmo telefone</option>{choices.map(f=><option key={f.id} value={f.id}>{companies.find(c=>c.id===f.companyId)?.name||'Cliente'} – {f.description} – {money(f.amount)} – {dateBR(f.dueDate)}</option>)}</select><button type="button" className="mini-btn mini-btn-primary" disabled={!waLink[key]||!!waBusy} onClick={()=>linkWaReceipt(r,waLink[key])}>Vincular e colocar em análise</button></div>}
           </div>;
         })}
@@ -2737,20 +2755,25 @@ function AdminFinancial() {
         </div>
       </form>
 
-      <div className="flex gap-1.5 flex-wrap">
-        {['all', 'pending', 'overdue', 'paid'].map(x => (
+      <div className="flex items-center gap-1.5 flex-wrap" aria-label="Filtrar empresas por situação financeira">
+        <span className="text-xs text-slate-600 mr-1">Filtrar empresas:</span>
+        {['all', 'pending', 'in_review', 'overdue', 'paid'].map(x => (
           <button
             key={x}
-            onClick={() => setFilter(x)}
+            type="button"
+            aria-pressed={filter === x}
+            onClick={() => {setFilter(x);setInstallmentFilters({});}}
             className={`mini-btn ${filter === x ? 'mini-btn-primary' : ''}`}
           >
             {x === 'all'
               ? 'Todos'
               : x === 'pending'
-                ? 'Com pendência'
-                : x === 'overdue'
-                  ? 'Vencidos'
-                  : 'Quitados'}
+                ? 'Pendentes'
+                : x === 'in_review'
+                  ? 'Em análise'
+                  : x === 'overdue'
+                    ? 'Vencidos'
+                    : 'Quitados'}
           </button>
         ))}
       </div>
@@ -2764,6 +2787,10 @@ function AdminFinancial() {
           const allPaid = paidCount === totalCount;
           const hasOverdue = group.overdueItems.length > 0;
           const next = group.nextPending;
+          const pendingCount = group.items.filter(f=>f.status==='pending').length;
+          const reviewCount = group.items.filter(f=>f.status==='in_review').length;
+          const installmentFilter = installmentFilters[group.company.id] || (filter==='all' ? 'all' : filter);
+          const visibleInstallments = group.items.map((item,index)=>({item,index})).filter(({item})=>installmentMatches(item,installmentFilter));
 
           return (
             <article key={group.company.id} className="card compact-card p-4">
@@ -2774,6 +2801,11 @@ function AdminFinancial() {
                   </div>
                   <div className="text-[9px] text-slate-400 mt-0.5">
                     {group.company.cnpj || group.company.id}
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-1 text-[10px]"><CheckCircle2 size={12}/> {paidCount} paga(s)</span>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 text-slate-700 border border-slate-200 px-2 py-1 text-[10px]"><Clock3 size={12}/> {pendingCount} pendente(s)</span>
+                    {reviewCount>0 && <button type="button" className="inline-flex items-center gap-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 px-2 py-1 text-[10px]" onClick={()=>{setExpandedCompanyId(group.company.id);setInstallmentFilters(old=>({...old,[group.company.id]:'in_review'}));}}><Receipt size={12}/> {reviewCount} em análise</button>}
                   </div>
                 </div>
 
@@ -3008,7 +3040,7 @@ function AdminFinancial() {
                       onClick={() => markNextPaid(group)}
                       className="mini-btn mini-btn-primary"
                     >
-                      Marcar próxima como paga
+                      {next?.status==='in_review' ? 'Conferir próxima parcela' : 'Marcar próxima como paga'}
                     </button>
                   )}
 
@@ -3034,31 +3066,34 @@ function AdminFinancial() {
               {expanded && !editing && (
                 <div className="mt-3 pt-3 border-t border-slate-100">
                   <div className="text-[9px] uppercase tracking-wider text-slate-400 mb-2">
-                    Edição individual das parcelas
+                    Parcelas e comprovantes
                   </div>
-
+                  <div className="flex flex-wrap items-center gap-1.5 mb-3" aria-label={`Filtrar parcelas de ${group.company.name}`}>
+                    {[['all','Todas',totalCount],['pending','Pendentes',pendingCount],['in_review','Em análise',reviewCount],['overdue','Vencidas',group.overdueItems.length],['paid','Pagas',paidCount]].map(([value,label,count])=>(
+                      <button type="button" key={value} aria-pressed={installmentFilter===value} className={`mini-btn ${installmentFilter===value?'mini-btn-primary':''}`} onClick={()=>setInstallmentFilters(old=>({...old,[group.company.id]:value}))}>{label} ({count})</button>
+                    ))}
+                  </div>
+                  {visibleInstallments.length===0 && <p className="text-xs text-slate-500 py-3">Nenhuma parcela neste filtro.</p>}
                   <div className="space-y-1.5">
-                    {group.items.map((item, index) => {
+                    {visibleInstallments.map(({item,index}) => {
                       const overdue = isOverdue(item);
+                      const isPaid = item.status==='paid';
+                      const isReview = item.status==='in_review';
+                      const linkedReceipt = waReceipts.find(r=>String(r.receipt_financial_id)===String(item.id) && r.receipt_path && item.receiptUrl==='ls-whatsapp-receipts/'+r.receipt_path);
 
                       return (
                         <div
                           key={item.id}
-                          className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 grid grid-cols-1 sm:grid-cols-[80px_1fr_110px_auto] items-center gap-2"
+                          className={`rounded-lg border border-l-4 px-3 py-2 grid grid-cols-1 sm:grid-cols-[80px_1fr_110px_auto] items-center gap-2 ${isPaid?'bg-emerald-50 border-emerald-200 border-l-emerald-500':isReview?'bg-amber-50 border-amber-200 border-l-amber-500':overdue?'bg-red-50 border-red-100 border-l-red-400':'bg-slate-50 border-slate-100 border-l-slate-300'}`}
                         >
                           <div>
                             <div className="text-[10px] text-slate-700">
                               {index + 1}/{totalCount}
                             </div>
-                            <div className="text-[8px] text-slate-400">
-                              {item.status === 'paid'
-                                ? 'Paga'
-                                : item.status === 'in_review'
-                                  ? 'Em análise'
-                                  : overdue
-                                    ? 'Vencida'
-                                    : 'Pendente'}
+                            <div className={`mt-1 inline-flex items-center gap-1 text-[10px] font-medium ${isPaid?'text-emerald-800':isReview?'text-amber-800':overdue?'text-red-700':'text-slate-600'}`}>
+                              {isPaid?<><CheckCircle2 size={13}/> Paga</>:isReview?<><Receipt size={12}/> Em análise</>:overdue?'Vencida':'Pendente'}
                             </div>
+                            {isPaid && item.paidAt && <div className="text-[9px] text-emerald-800 mt-1">{dateBR(item.paidAt)}</div>}
                           </div>
 
                           <input
@@ -3091,12 +3126,7 @@ function AdminFinancial() {
                                 Reabrir
                               </button>
                             ) : item.status === 'in_review' ? (
-                              <button
-                                onClick={() => markPaid(item.id)}
-                                className="mini-btn mini-btn-primary"
-                              >
-                                Aprovar pagamento
-                              </button>
+                              <span className="text-[10px] text-amber-800">Conferir abaixo</span>
                             ) : (
                               <button
                                 onClick={() => markPaid(item.id)}
@@ -3107,6 +3137,7 @@ function AdminFinancial() {
                             )}
                           </div>
 
+                          {isReview && !item.receiptUrl && <div className="sm:col-span-4 flex flex-wrap items-center gap-2 text-xs text-amber-800"><span>Em análise, sem arquivo vinculado.</span><button type="button" className="mini-btn" onClick={()=>{if(confirm('Confirma o recebimento do pagamento desta parcela?')) markPaid(item.id);}}>Aprovar pagamento</button></div>}
                           {item.receiptUrl && (
                             <div className="sm:col-span-4 mt-1 rounded-lg border border-emerald-100 bg-emerald-50/60 px-3 py-2">
                               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
@@ -3122,13 +3153,11 @@ function AdminFinancial() {
                                   </div>
                                 </div>
 
-                                <button
-                                  type="button"
-                                  onClick={() => abrirComprovante(item.receiptUrl)}
-                                  className="mini-btn"
-                                >
-                                  Ver comprovante
-                                </button>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <button type="button" onClick={() => abrirComprovante(item.receiptUrl)} className="mini-btn">Ver comprovante</button>
+                                  {isReview && <button type="button" disabled={!!waBusy} onClick={()=>{if(confirm('Confirma que o pagamento desta parcela foi conferido e recebido?')) markPaid(item.id);}} className="mini-btn mini-btn-primary">Aprovar pagamento</button>}
+                                  {isReview && linkedReceipt && <button type="button" disabled={!!waBusy} onClick={()=>discardWaReceipt(linkedReceipt)} className="mini-btn text-red-600">Descartar comprovante</button>}
+                                </div>
                               </div>
 
                               {!item.receiptUrl.startsWith('ls-whatsapp-receipts/') && /\.(png|jpe?g|webp|gif)(\?|$)/i.test(item.receiptUrl) && (
@@ -3159,7 +3188,7 @@ function AdminFinancial() {
           <div className="xl:col-span-2">
             <Empty
               title="Nenhum financeiro encontrado"
-              text="Crie um plano financeiro para um cliente."
+              text={filter==='all'?"Crie um plano financeiro para um cliente.":"Nenhuma empresa corresponde ao filtro selecionado."}
             />
           </div>
         )}
